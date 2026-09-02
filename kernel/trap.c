@@ -65,7 +65,15 @@ usertrap(void)
     intr_on();
 
     syscall();
-  } else if((which_dev = devintr()) != 0){
+  }else if(r_scause() == 15){//如果这次进内核不是系统调用（8），而是 15 号写缺页异常，就进这里处理
+    // stval 是 CPU 里的一个硬件寄存器，专门记录“刚才到底想写哪个虚拟地址却失败了”（比如用户想写 0x1008）。
+    // r_stval() 把这个出错地址读出来，放进变量 va 里
+    uint64 va = r_stval();
+    //出界或未分配PA成功
+    if(va >= p->sz || cowfault(p->pagetable,va) < 0)
+    p->killed = 1;
+  } 
+  else if((which_dev = devintr()) != 0){
     // ok
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);

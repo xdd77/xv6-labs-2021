@@ -303,7 +303,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
+  // char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -312,13 +312,27 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       panic("uvmcopy: page not present");
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    
+    //只有原本可写的页；因为父进程的代码等全复制到子进程;
+    //所以今后只有给变量赋值等操作才会需要对子进程新创建PA
+    if(flags & PTE_W)
+    {
+      flags &= ~PTE_W;
+      flags |= PTE_COW;
+      *pte = PA2PTE(pa) | flags;
+    }
+    // if((mem = kalloc()) == 0)
+    //   goto err;
+    // memmove(mem, (char*)pa, PGSIZE);
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){//==0 mappages成功
+    // “去子进程的页表 new 里写一条记录
+    // 以后子进程访问虚拟地址 i 这一整页（4096 字节）时，去物理地址 pa 找，权限按 flags（只读 + COW）算！”
+      // kfree(mem);
       goto err;
     }
+    
+    //使用+1
+    krefinc(pa);
   }
   return 0;
 
@@ -350,6 +364,16 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
+    if(va0 >= MAXVA)
+      return -1;
+    pte_t * pte;
+    pte = walk(pagetable,va0,0);
+    if(pte == 0)
+      return -1;
+    if(*pte & PTE_COW){
+      if(cowfault(pagetable,va0) < 0)
+        return -1;
+    }
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
@@ -431,4 +455,72 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   } else {
     return -1;
   }
+}
+
+//va传入是出现pagefault的va，这里首先找到PGROUNDDOWN()。
+//再找到PTE,同时判断是否存在于合法，以及是否是COW导致的不可写
+//1-该函数是当子进程需要写的时候，将共享的父进程的PA进行创建自己的PA
+//2-所以先检查va是合法的PTE_COW页，然后向kalloc领一块新物理页PA,把旧的与父进程共享的抄过去
+//3-将页表指向新创建的PA，然后去掉PTE_COW，打开PTE_W,给旧页父进程的PA计数-1，如果发现共享的旧PA计数是0，则直接改PTE_COW&W即可
+int 
+cowfault(pagetable_t pagetable,uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+  uint flags;
+  char *mem;
+  va = PGROUNDDOWN(va);//向下对齐这一页的地址
+  pte = walk(pagetable,va,0);//找到va所属虚拟页对应的那条leaf PTE
+  // 页不存在 / 无效 / 用户无权访问 / 根本没贴 COW 标签 -> 全是非法
+  if(pte == 0)
+  {
+    return -1;
+  }
+  // 不是合理的页表项，或者说为空
+  if((*pte & PTE_V) == 0)
+  {
+    return -1;
+  }
+  // 用户不能访问
+  if((*pte & PTE_U) == 0)
+  {
+    return -1;
+  }
+
+  if((*pte & PTE_COW) == 0)
+  {
+    return -1;
+  }
+  pa = PTE2PA(*pte);//从leaf PTE 得到地址pa
+  flags = PTE_FLAGS(*pte);//取的是这条PTE映射的权限
+
+
+  // 旧PA计数为1的时候
+  if(krefcnt(pa) == 1)
+  {
+    flags |= PTE_W;//此时只有子进程一个使用者所以改成可写
+    flags &= ~PTE_COW;//“这个页从 COW 只读页，恢复成普通可写页。”
+    *pte = PA2PTE(pa) | flags;
+    return 0;
+  }
+
+  // 这时候如果都在使用进程，则需要kalloc新的空间将parent的pa空间复制给child
+  mem = kalloc();
+  if(mem == 0)
+  {
+    return  -1;
+  }
+  memmove(mem,(char*)pa,PGSIZE);//将原来和父进程一块的子进程页表指向的PA指向这个新创建的PA；
+  //现在是 child 自己的 private page，所以允许 child 写，并取消 COW
+  flags |= PTE_W;
+  flags &= ~PTE_COW;
+
+  //让child的leafpte变成自己的pa地址页的映射了
+  
+  *pte = PA2PTE((uint64)mem) | flags;//修改：当前进程中，va 所属这个虚拟页的映射
+  // (uint64)mem：把 kalloc() 刚领来的新物理页指针 char *mem 转成 64 位整数；
+  // PA2PTE(...)：把物理地址右移 12 位（去掉低 12 位页内偏移 000）、再左移 10 位，精准摆进 64 位页表项的高位 PPN 槽位，空出最右边 10 位；
+  // | flags 再赋给 *pte：把刚改好的低 10 位新权限（撕掉 PTE_COW、打开 PTE_W）拼进去，直接覆盖写进当前进程页表的那一行 *pte 里！
+  kfree((void*)pa);
+  return 0;
 }
