@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MIT 6.S081 交互动画：线程切换、栈帧与进程内存空间</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    .pulse-ring {
+      animation: softPulse 0.9s ease-out 1;
+    }
+    @keyframes softPulse {
+      0% { box-shadow: 0 0 0 0 var(--primary); }
+      70% { box-shadow: 0 0 0 7px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+    .frame-enter {
+      animation: slideDown 0.28s ease-out;
+    }
+    @keyframes slideDown {
+      from { opacity: 0; transform: translateY(-6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="max-w-6xl mx-auto p-3 sm:p-5 space-y-4">
+    <!-- Header & Tabs -->
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[var(--border)]">
+      <div>
+        <h1 class="text-base sm:text-lg font-bold tracking-tight">MIT 6.S081 底层可视化动画：代码区、栈帧与线程/进程切换</h1>
+        <p class="text-xs text-[var(--muted-foreground)] mt-0.5">对照看清：CPU 真寄存器、唯一只读代码区、context 存档盒（仅在 switch 时更新！）、私有栈帧</p>
+      </div>
+      <div class="flex items-center gap-1.5 bg-[var(--card)] p-1 rounded-lg border border-[var(--border)] self-start sm:self-auto overflow-x-auto whitespace-nowrap">
+        <button id="tab-uthread" onclick="switchTab('uthread')" class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors bg-[var(--primary)] text-[var(--primary-foreground)]">
+          🎬 1. uthread 线程切换逐帧动画 (11步)
+        </button>
+        <button id="tab-proc" onclick="switchTab('proc')" class="px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+          🏘️ 2. 多线程 vs 多进程空间对比
+        </button>
+      </div>
+    </div>
+
+    <!-- ==================== TAB 1: UTHREAD ANIMATION ==================== -->
+    <div id="panel-uthread" class="space-y-4">
+      <!-- Playback Controls -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <button id="btn-prev" onclick="prevStep()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-90 disabled:opacity-40">
+              ⬅ 上一步
+            </button>
+            <button id="btn-next" onclick="nextStep()" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)] hover:opacity-90 disabled:opacity-40">
+              下一步 ➡
+            </button>
+            <button id="btn-play" onclick="togglePlay()" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)] hover:opacity-90">
+              ▶ 自动播放
+            </button>
+            <button onclick="goStep(0)" class="px-2.5 py-1.5 rounded-lg text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] border border-[var(--border)]">
+              ↺ 重置
+            </button>
+          </div>
+          <div class="text-xs font-mono text-[var(--muted-foreground)]">
+            进度：<span id="step-counter" class="font-bold text-[var(--foreground)]">1 / 11</span>
+          </div>
+        </div>
+
+        <!-- Step Timeline Pills -->
+        <div id="step-pills" class="flex items-center gap-1.5 overflow-x-auto pb-1"></div>
+
+        <!-- Narration Box -->
+        <div class="rounded-lg p-3 bg-[var(--background)] border border-[var(--border)]">
+          <div class="flex items-center gap-2 mb-1">
+            <span id="step-badge" class="px-2 py-0.5 rounded text-xs font-bold bg-[var(--primary)] text-[var(--primary-foreground)]">步骤 1</span>
+            <span id="step-title" class="text-sm font-bold"></span>
+          </div>
+          <p id="step-desc" class="text-xs leading-relaxed text-[var(--muted-foreground)]"></p>
+        </div>
+      </div>
+
+      <!-- CPU Hardware Registers Strip -->
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <span class="text-xs font-bold tracking-wider">⚡ CPU 芯片内部（全机唯一 1 套物理硬件寄存器 — 平时跑代码改的是这里！）</span>
+          <span id="cpu-owner" class="px-2.5 py-0.5 rounded-full text-xs font-bold border border-[var(--border)]"></span>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div id="reg-pc-card" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] transition-all">
+            <div class="text-xs text-[var(--muted-foreground)]">$pc（眼睛看哪行代码）</div>
+            <div id="reg-pc" class="font-mono text-sm font-bold mt-0.5">0x0820</div>
+            <div id="reg-pc-note" class="text-xs text-[var(--muted-foreground)] truncate mt-0.5"></div>
+          </div>
+          <div id="reg-ra-card" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] transition-all">
+            <div class="text-xs text-[var(--muted-foreground)]">$ra（返回地址纸条）</div>
+            <div id="reg-ra" class="font-mono text-sm font-bold mt-0.5">0x0824</div>
+            <div id="reg-ra-note" class="text-xs text-[var(--muted-foreground)] truncate mt-0.5"></div>
+          </div>
+          <div id="reg-sp-card" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] transition-all">
+            <div class="text-xs text-[var(--muted-foreground)]">$sp（手指按哪行栈）</div>
+            <div id="reg-sp" class="font-mono text-sm font-bold mt-0.5">0x3FF0</div>
+            <div id="reg-sp-note" class="text-xs text-[var(--muted-foreground)] truncate mt-0.5"></div>
+          </div>
+          <div id="reg-arg-card" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] transition-all">
+            <div class="text-xs text-[var(--muted-foreground)]">$a0 / $a1（switch 传参）</div>
+            <div id="reg-args" class="font-mono text-xs font-bold mt-1">—</div>
+            <div id="reg-args-note" class="text-xs text-[var(--muted-foreground)] truncate mt-0.5"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3-Column Memory Architecture -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+        <!-- Col 1: Shared Code Region (Text) -->
+        <div class="lg:col-span-4 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-col">
+          <div class="pb-2 mb-2 border-b border-[var(--border)]">
+            <div class="text-xs font-bold">📖 ① 代码区（Text 段，唯一 1 份只读菜谱）</div>
+            <div class="text-xs text-[var(--muted-foreground)]">a 和 b 共用同一份 yield / schedule / switch</div>
+          </div>
+          <div id="code-list" class="space-y-1 font-mono text-xs flex-1"></div>
+        </div>
+
+        <!-- Col 2: Global Data - context structs -->
+        <div class="lg:col-span-3 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-col space-y-3">
+          <div class="pb-2 border-b border-[var(--border)]">
+            <div class="text-xs font-bold">📦 ② 全局数据区：context 盒</div>
+            <div class="text-xs text-[var(--muted-foreground)]">⚠️ 平时不动！只在 thread_switch 执行 sd 时才更新</div>
+          </div>
+
+          <!-- Thread A Context -->
+          <div id="ctx-a-box" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] space-y-1.5 transition-all">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-xs font-bold" style="color: var(--chart-1);">all_thread[1] (a)</span>
+              <span id="state-a" class="text-xs font-mono px-1.5 py-0.5 rounded bg-[var(--secondary)]">RUNNABLE</span>
+            </div>
+            <div class="flex items-center justify-between text-xs font-mono">
+              <span class="text-[var(--muted-foreground)]">地址: 0x8000</span>
+              <span id="ctx-a-op" class="px-1.5 py-0.5 rounded font-bold text-xs"></span>
+            </div>
+            <div class="space-y-1 font-mono text-xs">
+              <div id="ctx-a-ra-row" class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]">
+                <span class="text-[var(--muted-foreground)]">+0 ra</span>
+                <span id="ctx-a-ra" class="font-bold">0x1000</span>
+              </div>
+              <div id="ctx-a-sp-row" class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]">
+                <span class="text-[var(--muted-foreground)]">+8 sp</span>
+                <span id="ctx-a-sp" class="font-bold">0x6000</span>
+              </div>
+              <div class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">
+                <span>+16~104 s0~s11</span>
+                <span id="ctx-a-s">0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Thread B Context -->
+          <div id="ctx-b-box" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] space-y-1.5 transition-all">
+            <div class="flex items-center justify-between gap-1">
+              <span class="text-xs font-bold" style="color: var(--chart-2);">all_thread[2] (b)</span>
+              <span id="state-b" class="text-xs font-mono px-1.5 py-0.5 rounded bg-[var(--secondary)]">RUNNABLE</span>
+            </div>
+            <div class="flex items-center justify-between text-xs font-mono">
+              <span class="text-[var(--muted-foreground)]">地址: 0xA000</span>
+              <span id="ctx-b-op" class="px-1.5 py-0.5 rounded font-bold text-xs"></span>
+            </div>
+            <div class="space-y-1 font-mono text-xs">
+              <div id="ctx-b-ra-row" class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]">
+                <span class="text-[var(--muted-foreground)]">+0 ra</span>
+                <span id="ctx-b-ra" class="font-bold">0x1200</span>
+              </div>
+              <div id="ctx-b-sp-row" class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)]">
+                <span class="text-[var(--muted-foreground)]">+8 sp</span>
+                <span id="ctx-b-sp" class="font-bold">0x8000</span>
+              </div>
+              <div class="flex justify-between px-2 py-1 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]">
+                <span>+16~104 s0~s11</span>
+                <span id="ctx-b-s">0</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="ctx-insight" class="rounded-lg p-2 bg-[var(--background)] border border-dashed border-[var(--border)] text-xs text-[var(--muted-foreground)] leading-relaxed"></div>
+        </div>
+
+        <!-- Col 3: Private Stacks (Stack Frames) -->
+        <div class="lg:col-span-5 bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-col">
+          <div class="pb-2 mb-2.5 border-b border-[var(--border)]">
+            <div class="text-xs font-bold">📝 ③ 各自的私有栈（每层函数新开 16B 新地址，绝不覆盖！）</div>
+            <div class="text-xs text-[var(--muted-foreground)]">地址从高往低生长 ↓；里面没有真寄存器，只存局部变量和代码页码副本</div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 flex-1">
+            <!-- Stack A -->
+            <div id="stack-a-wrap" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] flex flex-col transition-all">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-bold" style="color: var(--chart-1);">thread_a 私有栈</span>
+                <span id="stack-a-badge" class="text-xs font-mono px-1.5 py-0.5 rounded"></span>
+              </div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)] flex justify-between px-1 pb-1 border-b border-dashed border-[var(--border)]">
+                <span>高 0x6000 (顶界)</span>
+                <span>向下生长 ↓</span>
+              </div>
+              <div id="stack-a-frames" class="space-y-1.5 mt-1.5 flex-1"></div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)] pt-2 mt-2 border-t border-dashed border-[var(--border)]">
+                低 0x4000 (stack[0] 地板)
+              </div>
+            </div>
+
+            <!-- Stack B -->
+            <div id="stack-b-wrap" class="rounded-lg p-2.5 bg-[var(--background)] border-2 border-[var(--border)] flex flex-col transition-all">
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-xs font-bold" style="color: var(--chart-2);">thread_b 私有栈</span>
+                <span id="stack-b-badge" class="text-xs font-mono px-1.5 py-0.5 rounded"></span>
+              </div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)] flex justify-between px-1 pb-1 border-b border-dashed border-[var(--border)]">
+                <span>高 0x8000 (顶界)</span>
+                <span>向下生长 ↓</span>
+              </div>
+              <div id="stack-b-frames" class="space-y-1.5 mt-1.5 flex-1"></div>
+              <div class="text-xs font-mono text-[var(--muted-foreground)] pt-2 mt-2 border-t border-dashed border-[var(--border)]">
+                低 0x6000 (stack[0] 地板)
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== TAB 2: THREADS VS PROCESSES ==================== -->
+    <div id="panel-proc" class="hidden space-y-4">
+      <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-[var(--muted-foreground)]">切换演示场景：</span>
+          <button id="mode-btn-thread" onclick="setProcMode('thread')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]">
+            🏠 同进程内多线程（uthread：合租 1 张页表）
+          </button>
+          <button id="mode-btn-proc" onclick="setProcMode('process')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]">
+            🏘️ 多个独立进程（xv6：独立页表 + 用户栈/内核栈）
+          </button>
+        </div>
+        <div id="proc-sub-controls" class="flex flex-wrap items-center gap-1.5"></div>
+      </div>
+
+      <div id="proc-banner" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-3 text-xs leading-relaxed"></div>
+      <div id="proc-stage" class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4"></div>
+    </div>
+  </div>
+
+  <script>
+    const CODE_LINES = [
+      { id: 'c_main', addr: '0x0820', group: 'main()',            text: 'call thread_schedule  // 启动调度' },
+      { id: 'c_a0',   addr: '0x1000', group: 'thread_a()',        text: 'printf("a started"); i=0;' },
+      { id: 'c_a1',   addr: '0x1040', group: 'thread_a()',        text: 'call thread_yield     // 主动让出' },
+      { id: 'c_a2',   addr: '0x1044', group: 'thread_a()',        text: 'i++;  // a 的 for 循环下一轮!' },
+      { id: 'c_b0',   addr: '0x1200', group: 'thread_b()',        text: 'printf("b started"); i=0;' },
+      { id: 'c_b1',   addr: '0x1240', group: 'thread_b()',        text: 'call thread_yield     // 主动让出' },
+      { id: 'c_b2',   addr: '0x1244', group: 'thread_b()',        text: 'i++;  // b 的 for 循环下一轮!' },
+      { id: 'c_y0',   addr: '0x2000', group: 'thread_yield()',    text: '存 $ra 到栈; call thread_schedule' },
+      { id: 'c_y1',   addr: '0x2018', group: 'thread_yield()',    text: '} // 读栈中页码，ret 退回循环!' },
+      { id: 'c_s0',   addr: '0x2020', group: 'thread_schedule()', text: '存 $ra 到栈; 挑下一个 RUNNABLE' },
+      { id: 'c_s1',   addr: '0x204c', group: 'thread_schedule()', text: 'call thread_switch(旧ctx, 新ctx)' },
+      { id: 'c_s2',   addr: '0x2050', group: 'thread_schedule()', text: '} // 读栈中 0x2018，ret 退回 yield!' },
+      { id: 'c_sw0',  addr: '0x2060', group: 'thread_switch.S',   text: 'sd ra,0(a0); sd sp,8(a0); (存旧)' },
+      { id: 'c_sw1',  addr: '0x2098', group: 'thread_switch.S',   text: 'ld ra,0(a1); ld sp,8(a1); ret (换新!)' }
+    ];
+
+    const STEPS = [
+      {
+        short: '1. 初始存档',
+        title: '开局：thread_create 在 a 和 b 的 context 盒里填好初始 ra 和 sp',
+        desc: 'a->context = {ra: 0x1000, sp: 0x6000}，b->context = {ra: 0x1200, sp: 0x8000}。两块私有栈此时全空。注意：平时跑代码只改上方【CPU 真寄存器】和右边【私有栈】，中间的 context 盒只在 thread_switch 才会读写！',
+        owner: 'main 主线程 (0号)', ownerColor: 'var(--muted-foreground)',
+        pc: '0x0820', pcNote: 'main 准备调 thread_schedule',
+        ra: '0x0824', raNote: 'main 的返回地址',
+        sp: '0x3FF0', spNote: 'main 默认栈',
+        args: '—', argsNote: '未进 switch',
+        activeCode: 'c_main', changed: [],
+        stateA: 'RUNNABLE', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x1000', sp: '0x6000', s: '0', op: '已初始化', opKind: 'idle' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '已初始化', opKind: 'idle' },
+        stackA: [], stackB: [], activeStack: null,
+        insight: '新线程从未运行过，必须把 ra 设为函数第 1 行，sp 设为 stack + 8192（天花板高地址）！'
+      },
+      {
+        short: '2. 首次切进 a',
+        title: '第 1 次切进 thread_a：ld 读出 a->context，ret 跳进 0x1000！',
+        desc: 'ld 把 a->context 的 0x1000 和 0x6000 装进 CPU，ret 跳进 thread_a()。编译器在开头自动执行 addi sp, sp, -16，在 [0x5FF0~0x5FFF] 划出【栈帧 1】存局部变量 i = 0。',
+        owner: '正在运行：thread_a', ownerColor: 'var(--chart-1)',
+        pc: '0x1000', pcNote: 'thread_a() 第 1 行',
+        ra: '0x1000', raNote: '刚从 a->context 读出',
+        sp: '0x5FF0', spNote: '0x6000 - 16 = 0x5FF0 (栈帧 1)',
+        args: 'a1 = 0x8000 (a)', argsNote: 'ld 从 a 盒子加载完成',
+        activeCode: 'c_a0', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNING', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x1000', sp: '0x6000', s: '0', op: '📤 刚被 ld 读出', opKind: 'load' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '等待中', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: true, isNew: true }
+        ],
+        stackB: [], activeStack: 'a',
+        insight: '为什么 a->context 还是 0x1000/0x6000？因为 ld 是“读”不是“改”！要等第 5 步切走执行 sd 时，a->context 才会被更新！'
+      },
+      {
+        short: '3. a 调 yield',
+        title: 'a 调 thread_yield()：在更低新地址 [0x5FE0~0x5FEF] 盖栈帧 2！',
+        desc: 'a 打印完 i=0，执行 0x1040: call thread_yield，硬件把下一行 0x1044 放进 CPU 的 $ra。进 yield 后，$sp 再减 16 到 0x5FE0，在专属新地址 0x5FE8 抄下 0x1044，绝不覆盖 0x5FF0 的 i=0！',
+        owner: '正在运行：thread_a', ownerColor: 'var(--chart-1)',
+        pc: '0x2000', pcNote: 'thread_yield() 入口',
+        ra: '0x1044', raNote: '回 thread_a 循环的页码',
+        sp: '0x5FE0', spNote: '再减 16 新盖栈帧 2！',
+        args: '—', argsNote: '普通函数调用',
+        activeCode: 'c_y0', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNABLE', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x1000', sp: '0x6000', s: '0', op: '未到 switch 不变', opKind: 'idle' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '等待中', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: true, isNew: true }
+        ],
+        stackB: [], activeStack: 'a',
+        insight: '看右边 a 的栈：每个函数新开一层 16 字节楼层，0x1044 写在 0x5FE8，i=0 稳稳留在 0x5FF0！'
+      },
+      {
+        short: '4. 调 schedule',
+        title: 'yield 调 thread_schedule()：在 [0x5FD0~0x5FDF] 再盖栈帧 3！',
+        desc: '执行 call thread_schedule，硬件把 0x2018 放进 $ra；进 schedule 后 $sp 再减 16 到 0x5FD0，把 0x2018 写在专属新地址 0x5FD8，然后挑中 thread_b 准备切换！',
+        owner: '正在运行：thread_a (调度中)', ownerColor: 'var(--chart-1)',
+        pc: '0x2020', pcNote: 'thread_schedule() 选出 b',
+        ra: '0x2018', raNote: '回 thread_yield 结尾 }',
+        sp: '0x5FD0', spNote: '再减 16 新盖栈帧 3！',
+        args: '—', argsNote: '即将调用 thread_switch',
+        activeCode: 'c_s0', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNABLE', stateB: 'RUNNING',
+        ctxA: { ra: '0x1000', sp: '0x6000', s: '0', op: '未到 switch 不变', opKind: 'idle' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '即将被切上台', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 返回页码 0x2018', isSp: true, isNew: true }
+        ],
+        stackB: [], activeStack: 'a',
+        insight: '准备看第 5 步！马上要执行 thread_switch 的 sd，中间的 a->context 终于要变了！'
+      },
+      {
+        short: '5. sd 写入 a 盒!',
+        title: '关键瞬间！call thread_switch 把 $ra 变 0x2050，sd 覆写 a->context！',
+        desc: '调 thread_switch(a0=0x8000, a1=0xA000) 时，硬件把下一行 0x2050 放进 $ra。随后 14 条 sd 指令把 0x2050 和 0x5FD0 写入中间的 a->context，彻底覆盖了开局的 0x1000 / 0x6000！',
+        owner: '正在切换：a ──► b (保存 a)', ownerColor: 'var(--warning)',
+        pc: '0x2060', pcNote: 'thread_switch 前半截 (sd)',
+        ra: '0x2050', raNote: 'call 自动写入 0x2050!',
+        sp: '0x5FD0', spNote: '存进 a->context.sp',
+        args: 'a0=a(0x8000), a1=b(0xA000)', argsNote: 'a0 存旧(a)，a1 取新(b)',
+        activeCode: 'c_sw0', changed: ['pc', 'ra', 'args'],
+        stateA: 'RUNNABLE', stateB: 'RUNNING',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '💾 $a0 刚 sd 覆写!', opKind: 'save' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '等待 $a1 读出', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 返回页码 0x2018', isSp: true }
+        ],
+        stackB: [], activeStack: 'a',
+        insight: '🔥 看中间 a->context 亮了！ra 从 0x1000 变成 0x2050，sp 从 0x6000 变成 0x5FD0！'
+      },
+      {
+        short: '6. ld 切进 b!',
+        title: '切进 thread_b：ld 读入 b->context，$sp 瞬间换到 b 的私有栈！',
+        desc: 'thread_switch 后半截从 a1(0xA000) 读出 ra=0x1200 和 sp=0x8000，ret 跳进 thread_b()！a 的三层栈帧原封不动冻在左边，b 开始在自己的 [0x6000~0x8000] 栈上划出【栈帧 1】存 b 的 i = 0！',
+        owner: '正在运行：thread_b', ownerColor: 'var(--chart-2)',
+        pc: '0x1200', pcNote: 'thread_b() 第 1 行',
+        ra: '0x1200', raNote: '从 b->context.ra 读出',
+        sp: '0x7FF0', spNote: '瞬间换到 b 的栈帧 1！',
+        args: 'a0=a(0x8000), a1=b(0xA000)', argsNote: '已切换给 b',
+        activeCode: 'c_b0', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNABLE', stateB: 'RUNNING',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '❄️ 已冻结保存', opKind: 'idle' },
+        ctxB: { ra: '0x1200', sp: '0x8000', s: '0', op: '📤 $a1 刚 ld 读出!', opKind: 'load' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 返回页码 0x2018', isSp: false }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i = 0', isSp: true, isNew: true }
+        ],
+        activeStack: 'b',
+        insight: '看右边：CPU 的 $sp 箭头从 a 栈跳到了 b 栈！a 的三层栈帧谁也没碰过。'
+      },
+      {
+        short: '7. sd 写入 b 盒!',
+        title: '奇迹对比！b 也走公共代码暂停，a 和 b 的 ra 都是 0x2050，只有 sp 不同！',
+        desc: 'b 打印完 i=0，也调用公共的 yield -> schedule -> switch(a0=b, a1=a)！b 在自己的栈压了 0x1244 和 0x2018，随后 sd 把 ra=0x2050 和 sp=0x7FD0 覆写进中间的 b->context！',
+        owner: '正在切换：b ──► a (保存 b)', ownerColor: 'var(--warning)',
+        pc: '0x2060', pcNote: 'thread_switch 前半截 (sd 存 b)',
+        ra: '0x2050', raNote: '跟 a 一样也是 0x2050!',
+        sp: '0x7FD0', spNote: '存进 b->context.sp!',
+        args: 'a0=b(0xA000), a1=a(0x8000)', argsNote: '角色互换：a0 存 b，a1 取 a！',
+        activeCode: 'c_sw0', changed: ['pc', 'ra', 'sp', 'args'],
+        stateA: 'RUNNING', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '等待 $a1 读出', opKind: 'idle' },
+        ctxB: { ra: '0x2050', sp: '0x7FD0', s: '已存入', op: '💾 $a0 刚 sd 覆写!', opKind: 'save' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 返回页码 0x2018', isSp: false }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i = 0', isSp: false },
+          { range: '0x7FE0 ~ 0x7FEF', label: '栈帧 2：thread_yield()', detail: '0x7FE8: 返回页码 0x1244', isSp: false, isNew: true },
+          { range: '0x7FD0 ~ 0x7FDF', label: '栈帧 3：thread_schedule()', detail: '0x7FD8: 返回页码 0x2018', isSp: true, isNew: true }
+        ],
+        activeStack: 'b',
+        insight: '🔥 仔细看中间两个盒子！b->context 也变了！现在 a 和 b 的 ra 都是 0x2050，唯一区别就是 sp (0x5FD0 vs 0x7FD0)！'
+      },
+      {
+        short: '8. 切回 a 的 0x2050',
+        title: '切回 thread_a：ld 恢复 $sp = 0x5FD0，ret 落回公共代码 0x2050！',
+        desc: 'ld 从 a->context (a1=0x8000) 读出 ra=0x2050 和 sp=0x5FD0，ret 跳回公共代码 0x2050（thread_schedule 结尾 }）。此时手指 $sp 已经重新按回 a 的栈帧 3！',
+        owner: '醒来恢复：thread_a', ownerColor: 'var(--chart-1)',
+        pc: '0x2050', pcNote: 'thread_schedule 结尾 }',
+        ra: '0x2050', raNote: '从 a->context 读出',
+        sp: '0x5FD0', spNote: '重新按回 a 的栈帧 3！',
+        args: 'a0=b(0xA000), a1=a(0x8000)', argsNote: '已从 a 加载完成',
+        activeCode: 'c_s2', changed: ['pc', 'sp'],
+        stateA: 'RUNNING', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '📤 $a1 刚 ld 读出!', opKind: 'load' },
+        ctxB: { ra: '0x2050', sp: '0x7FD0', s: '已存入', op: '❄️ 已冻结保存', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 0x2018 ◄ 马上读走!', isSp: true }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i = 0', isSp: false },
+          { range: '0x7FE0 ~ 0x7FEF', label: '栈帧 2：thread_yield()', detail: '0x7FE8: 返回页码 0x1244', isSp: false },
+          { range: '0x7FD0 ~ 0x7FDF', label: '栈帧 3：thread_schedule()', detail: '0x7FD8: 返回页码 0x2018', isSp: false }
+        ],
+        activeStack: 'a',
+        insight: '0x2050 的结尾汇编马上低头看 $sp (a 的 0x5FD8)，读出 0x2018 退回 thread_yield！'
+      },
+      {
+        short: '9. 拆 a 栈帧 3',
+        title: '拆掉 a 的栈帧 3：读走 0x2018，$sp 退回 0x5FE0，ret 到 yield 结尾！',
+        desc: 'thread_schedule 结尾从 a 的 0x5FD8 读出 0x2018，把 $sp 加 16 退回 0x5FE0（拆掉栈帧 3），执行 ret 跳到 0x2018（thread_yield 结尾 }）。',
+        owner: '正在运行：thread_a', ownerColor: 'var(--chart-1)',
+        pc: '0x2018', pcNote: 'thread_yield 结尾 }',
+        ra: '0x2018', raNote: '刚从 a 的 0x5FD8 读出',
+        sp: '0x5FE0', spNote: '拆掉栈帧 3，退回栈帧 2',
+        args: '—', argsNote: '普通函数返回中',
+        activeCode: 'c_y1', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNING', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '未到 switch 不变', opKind: 'idle' },
+        ctxB: { ra: '0x2050', sp: '0x7FD0', s: '已存入', op: '❄️ 已冻结保存', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 0', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 0x1044 ◄ 马上读走!', isSp: true }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i = 0', isSp: false },
+          { range: '0x7FE0 ~ 0x7FEF', label: '栈帧 2：thread_yield()', detail: '0x7FE8: 返回页码 0x1244', isSp: false },
+          { range: '0x7FD0 ~ 0x7FDF', label: '栈帧 3：thread_schedule()', detail: '0x7FD8: 返回页码 0x2018', isSp: false }
+        ],
+        activeStack: 'a',
+        insight: '下一步从 0x5FE8 读出 0x1044，就精准回到 thread_a 的 for 循环了！'
+      },
+      {
+        short: '10. a 回到循环!',
+        title: '拆掉 a 的栈帧 2：读走 0x1044，精准回到 thread_a 的 for 循环 (i 变 1)！',
+        desc: 'thread_yield 结尾从 a 的 0x5FE8 读出 0x1044，$sp 加 16 退回 0x5FF0（保留 thread_a 自己的栈帧 1，因为 thread_a 还没结束！），ret 回到 0x1044 执行 i++，a 的 i 变成 1！',
+        owner: '正在运行：thread_a (i 变 1!)', ownerColor: 'var(--success)',
+        pc: '0x1044', pcNote: 'thread_a 的 for 循环 i++！',
+        ra: '0x1044', raNote: '刚从 a 的 0x5FE8 读出',
+        sp: '0x5FF0', spNote: '留在栈帧 1 (a 还没结束!)',
+        args: '—', argsNote: 'a 恢复完毕',
+        activeCode: 'c_a2', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNING', stateB: 'RUNNABLE',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '未到 switch 不变', opKind: 'idle' },
+        ctxB: { ra: '0x2050', sp: '0x7FD0', s: '已存入', op: '❄️ 已冻结保存', opKind: 'idle' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i: 0 ──► 1！', isSp: true }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i = 0', isSp: false },
+          { range: '0x7FE0 ~ 0x7FEF', label: '栈帧 2：thread_yield()', detail: '0x7FE8: 返回页码 0x1244', isSp: false },
+          { range: '0x7FD0 ~ 0x7FDF', label: '栈帧 3：thread_schedule()', detail: '0x7FD8: 返回页码 0x2018', isSp: false }
+        ],
+        activeStack: 'a',
+        insight: '点最后一步（步骤 11），看下一轮再切回 b 时，怎么同样从 0x2050 退回 b 的 0x1244！'
+      },
+      {
+        short: '11. 再切回 b 循环!',
+        title: '对称收官！再切回 b：同样落到 0x2050，但顺着 b 的栈 0x7FD0 回到 0x1244！',
+        desc: 'a 打印完 i=1 再次让给 b：ld 恢复 b->context (ra=0x2050, sp=0x7FD0)！虽然同样落在公共代码 0x2050，但这次低头翻的是 b 的栈（0x7FD8 读 0x2018 ──► 0x7FE8 读 0x1244），于是丝滑回到 thread_b 的 for 循环，b 的 i 也变成 1！',
+        owner: '正在运行：thread_b (i 变 1!)', ownerColor: 'var(--chart-2)',
+        pc: '0x1244', pcNote: 'thread_b 的 for 循环 i++！',
+        ra: '0x1244', raNote: '从 b 的 0x7FE8 读出！',
+        sp: '0x7FF0', spNote: '留在 b 的栈帧 1 (i: 0 → 1)',
+        args: '—', argsNote: 'a、b 完整循环验证成功！',
+        activeCode: 'c_b2', changed: ['pc', 'ra', 'sp'],
+        stateA: 'RUNNABLE', stateB: 'RUNNING',
+        ctxA: { ra: '0x2050', sp: '0x5FD0', s: '已存入', op: '❄️ 再次冻结', opKind: 'idle' },
+        ctxB: { ra: '0x2050', sp: '0x7FD0', s: '已存入', op: '📤 刚 ld 切回 b!', opKind: 'load' },
+        stackA: [
+          { range: '0x5FF0 ~ 0x5FFF', label: '栈帧 1：thread_a()', detail: '0x5FF0: 局部变量 i = 1 (冻结)', isSp: false },
+          { range: '0x5FE0 ~ 0x5FEF', label: '栈帧 2：thread_yield()', detail: '0x5FE8: 返回页码 0x1044', isSp: false },
+          { range: '0x5FD0 ~ 0x5FDF', label: '栈帧 3：thread_schedule()', detail: '0x5FD8: 返回页码 0x2018', isSp: false }
+        ],
+        stackB: [
+          { range: '0x7FF0 ~ 0x7FFF', label: '栈帧 1：thread_b()', detail: '0x7FF0: b 的局部变量 i: 0 ──► 1！', isSp: true }
+        ],
+        activeStack: 'b',
+        insight: '🎉 彻底明白了吧！同一份公共代码 (0x2050/0x2018)，换了谁的 $sp 栈，就自动各回各家！'
+      }
+    ];
+
+    let curStep = 0;
+    let playTimer = null;
+
+    function renderStepPills() {
+      const wrap = document.getElementById('step-pills');
+      wrap.innerHTML = STEPS.map((s, idx) => {
+        const active = idx === curStep;
+        return `<button onclick="goStep(${idx})" class="px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap border transition-colors ${
+          active
+            ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-bold'
+            : 'bg-[var(--background)] text-[var(--muted-foreground)] border-[var(--border)] hover:text-[var(--foreground)]'
+        }">${s.short}</button>`;
+      }).join('');
+    }
+
+    function applyOpBadge(el, text, kind) {
+      el.textContent = text;
+      if (kind === 'save') {
+        el.style.background = 'var(--warning)';
+        el.style.color = 'var(--primary-foreground)';
+      } else if (kind === 'load') {
+        el.style.background = 'var(--success)';
+        el.style.color = 'var(--primary-foreground)';
+      } else {
+        el.style.background = 'var(--secondary)';
+        el.style.color = 'var(--muted-foreground)';
+      }
+    }
+
+    function renderUthread() {
+      const s = STEPS[curStep];
+      document.getElementById('step-counter').textContent = `${curStep + 1} / ${STEPS.length}`;
+      document.getElementById('step-badge').textContent = `步骤 ${curStep + 1}`;
+      document.getElementById('step-title').textContent = s.title;
+      document.getElementById('step-desc').textContent = s.desc;
+      document.getElementById('btn-prev').disabled = curStep === 0;
+      document.getElementById('btn-next').disabled = curStep === STEPS.length - 1;
+
+      const ownerEl = document.getElementById('cpu-owner');
+      ownerEl.textContent = s.owner;
+      ownerEl.style.color = s.ownerColor;
+
+      const setReg = (id, val, note, isChanged) => {
+        document.getElementById(`reg-${id}`).textContent = val;
+        document.getElementById(`reg-${id}-note`).textContent = note;
+        const card = document.getElementById(`reg-${id}-card`);
+        card.style.borderColor = isChanged ? 'var(--primary)' : 'var(--border)';
+        card.classList.remove('pulse-ring');
+        if (isChanged) {
+          void card.offsetWidth;
+          card.classList.add('pulse-ring');
+        }
+      };
+      setReg('pc', s.pc, s.pcNote, s.changed.includes('pc'));
+      setReg('ra', s.ra, s.raNote, s.changed.includes('ra'));
+      setReg('sp', s.sp, s.spNote, s.changed.includes('sp'));
+      document.getElementById('reg-args').textContent = s.args;
+      document.getElementById('reg-args-note').textContent = s.argsNote;
+      document.getElementById('reg-arg-card').style.borderColor = s.changed.includes('args') ? 'var(--warning)' : 'var(--border)';
+
+      let lastGroup = '';
+      document.getElementById('code-list').innerHTML = CODE_LINES.map(line => {
+        let header = '';
+        if (line.group !== lastGroup) {
+          lastGroup = line.group;
+          header = `<div class="text-xs font-bold text-[var(--muted-foreground)] pt-1.5 pb-0.5">${line.group}</div>`;
+        }
+        const active = line.id === s.activeCode;
+        return `${header}<div class="px-2 py-1 rounded border transition-all flex items-start gap-2 ${
+          active
+            ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent font-bold'
+            : 'bg-[var(--background)] text-[var(--foreground)] border-[var(--border)] opacity-85'
+        }">
+          <span class="shrink-0">${active ? '👉' : '  '} ${line.addr}</span>
+          <span class="truncate">${line.text}</span>
+        </div>`;
+      }).join('');
+
+      // Context boxes
+      document.getElementById('state-a').textContent = s.stateA;
+      document.getElementById('state-b').textContent = s.stateB;
+      document.getElementById('ctx-a-ra').textContent = s.ctxA.ra;
+      document.getElementById('ctx-a-sp').textContent = s.ctxA.sp;
+      document.getElementById('ctx-a-s').textContent = s.ctxA.s;
+      document.getElementById('ctx-b-ra').textContent = s.ctxB.ra;
+      document.getElementById('ctx-b-sp').textContent = s.ctxB.sp;
+      document.getElementById('ctx-b-s').textContent = s.ctxB.s;
+
+      applyOpBadge(document.getElementById('ctx-a-op'), s.ctxA.op, s.ctxA.opKind);
+      applyOpBadge(document.getElementById('ctx-b-op'), s.ctxB.op, s.ctxB.opKind);
+
+      const boxA = document.getElementById('ctx-a-box');
+      const boxB = document.getElementById('ctx-b-box');
+      boxA.style.borderColor = s.ctxA.opKind === 'save' ? 'var(--warning)' : (s.ctxA.opKind === 'load' ? 'var(--success)' : 'var(--border)');
+      boxB.style.borderColor = s.ctxB.opKind === 'save' ? 'var(--warning)' : (s.ctxB.opKind === 'load' ? 'var(--success)' : 'var(--border)');
+      document.getElementById('ctx-a-ra-row').style.borderColor = s.ctxA.opKind === 'save' ? 'var(--warning)' : 'var(--border)';
+      document.getElementById('ctx-a-sp-row').style.borderColor = s.ctxA.opKind === 'save' ? 'var(--warning)' : 'var(--border)';
+      document.getElementById('ctx-b-ra-row').style.borderColor = s.ctxB.opKind === 'save' ? 'var(--warning)' : 'var(--border)';
+      document.getElementById('ctx-b-sp-row').style.borderColor = s.ctxB.opKind === 'save' ? 'var(--warning)' : 'var(--border)';
+      document.getElementById('ctx-insight').textContent = s.insight;
+
+      // Stack badges
+      const badgeA = document.getElementById('stack-a-badge');
+      const badgeB = document.getElementById('stack-b-badge');
+      badgeA.textContent = s.activeStack === 'a' ? '★ CPU 正在用' : (s.stackA.length ? '❄️ 已冻结' : '空');
+      badgeA.style.background = s.activeStack === 'a' ? 'var(--chart-1)' : 'var(--secondary)';
+      badgeA.style.color = s.activeStack === 'a' ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+      badgeB.textContent = s.activeStack === 'b' ? '★ CPU 正在用' : (s.stackB.length ? '❄️ 已冻结' : '空');
+      badgeB.style.background = s.activeStack === 'b' ? 'var(--chart-2)' : 'var(--secondary)';
+      badgeB.style.color = s.activeStack === 'b' ? 'var(--primary-foreground)' : 'var(--muted-foreground)';
+
+      const renderStack = (frames, colorVar) => {
+        if (frames.length === 0) {
+          return `<div class="h-28 flex items-center justify-center text-xs text-[var(--muted-foreground)] border border-dashed border-[var(--border)] rounded-lg">（空草稿纸，尚未压入栈帧）</div>`;
+        }
+        return frames.map(f => `
+          <div class="rounded-lg p-2 border-2 text-xs ${f.isNew ? 'frame-enter' : ''}" style="border-color: ${f.isSp ? colorVar : 'var(--border)'}; background: var(--card);">
+            <div class="flex items-center justify-between gap-1 font-mono">
+              <span class="font-bold" style="color: ${colorVar};">${f.range}</span>
+              ${f.isSp ? `<span class="px-1.5 py-0.5 rounded font-bold text-xs" style="background: ${colorVar}; color: var(--primary-foreground);">◄ $sp</span>` : ''}
+            </div>
+            <div class="font-semibold mt-0.5">${f.label}</div>
+            <div class="text-[var(--muted-foreground)] font-mono mt-0.5">${f.detail}</div>
+          </div>
+        `).join('');
+      };
+      document.getElementById('stack-a-frames').innerHTML = renderStack(s.stackA, 'var(--chart-1)');
+      document.getElementById('stack-b-frames').innerHTML = renderStack(s.stackB, 'var(--chart-2)');
+      document.getElementById('stack-a-wrap').style.borderColor = s.activeStack === 'a' ? 'var(--chart-1)' : 'var(--border)';
+      document.getElementById('stack-b-wrap').style.borderColor = s.activeStack === 'b' ? 'var(--chart-2)' : 'var(--border)';
+
+      renderStepPills();
+    }
+
+    function goStep(i) {
+      curStep = Math.max(0, Math.min(STEPS.length - 1, i));
+      renderUthread();
+    }
+    function nextStep() { goStep(curStep + 1); }
+    function prevStep() { goStep(curStep - 1); }
+    function togglePlay() {
+      const btn = document.getElementById('btn-play');
+      if (playTimer) {
+        clearInterval(playTimer);
+        playTimer = null;
+        btn.textContent = '▶ 自动播放';
+      } else {
+        if (curStep === STEPS.length - 1) curStep = 0;
+        renderUthread();
+        btn.textContent = '⏸ 暂停播放';
+        playTimer = setInterval(() => {
+          if (curStep < STEPS.length - 1) {
+            curStep++;
+            renderUthread();
+          } else {
+            togglePlay();
+          }
+        }, 2400);
+      }
+    }
+
+    // ==================== TAB 2: THREADS VS PROCESSES ====================
+    let procMode = 'thread';
+    let threadActive = 'a';
+    let procActive = 'p3_user';
+
+    function setProcMode(mode) {
+      procMode = mode;
+      const b1 = document.getElementById('mode-btn-thread');
+      const b2 = document.getElementById('mode-btn-proc');
+      if (mode === 'thread') {
+        b1.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]';
+        b2.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]';
+      } else {
+        b2.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--primary)] text-[var(--primary-foreground)]';
+        b1.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold bg-[var(--secondary)] text-[var(--secondary-foreground)] border border-[var(--border)]';
+      }
+      renderProcPanel();
+    }
+
+    function selectThreadActor(t) { threadActive = t; renderProcPanel(); }
+    function selectProcActor(p) { procActive = p; renderProcPanel(); }
+
+    function renderProcPanel() {
+      const sub = document.getElementById('proc-sub-controls');
+      const banner = document.getElementById('proc-banner');
+      const stage = document.getElementById('proc-stage');
+
+      if (procMode === 'thread') {
+        sub.innerHTML = ['a', 'b', 'c'].map(t => `
+          <button onclick="selectThreadActor('${t}')" class="px-2.5 py-1 rounded-md text-xs font-semibold border ${
+            threadActive === t
+              ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent'
+              : 'bg-[var(--background)] text-[var(--muted-foreground)] border-[var(--border)]'
+          }">切到 thread_${t}</button>
+        `).join('');
+
+        const spMap = { a: '0x5FD0 (a 栈)', b: '0x7FD0 (b 栈)', c: '0x9FD0 (c 栈)' };
+        banner.innerHTML = `<span class="font-bold">🏠 同进程内多线程（uthread）：</span>3 个线程合租 <span class="font-bold">同一张页表（satp 永远不变！）</span>、共用同一份代码区和全局变量，只是用全局数组 <code class="font-mono">all_thread[4]</code> 硬切出 3 块虚拟地址互不重叠的 8KB 区域当各自的栈。切换线程只改 <code class="font-mono">$sp</code> 和 <code class="font-mono">$ra</code>！`;
+
+        stage.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+            <div class="md:col-span-4 rounded-xl p-3 bg-[var(--background)] border border-[var(--border)] space-y-2">
+              <div class="text-xs font-bold">⚡ CPU 寄存器（切线程不换页表！）</div>
+              <div class="font-mono text-xs p-2 rounded bg-[var(--card)] border border-[var(--border)]">
+                <div class="text-[var(--muted-foreground)]">satp (页表寄存器)</div>
+                <div class="font-bold mt-0.5" style="color: var(--success);">0x80025000（纹丝不动！）</div>
+              </div>
+              <div class="font-mono text-xs p-2 rounded bg-[var(--card)] border-2" style="border-color: var(--primary);">
+                <div class="text-[var(--muted-foreground)]">$sp (当前指着谁的栈)</div>
+                <div class="font-bold mt-0.5">${spMap[threadActive]}</div>
+              </div>
+            </div>
+
+            <div class="md:col-span-8 rounded-xl p-3 bg-[var(--background)] border border-[var(--border)] space-y-2">
+              <div class="text-xs font-bold">同一栋大房子（单个进程唯一 1 套虚拟地址空间）</div>
+              <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] text-xs font-mono flex justify-between">
+                <span>📖 代码区 Text (0x0000 ~ 0x2FFF)</span>
+                <span class="text-[var(--muted-foreground)]">a、b、c 共用唯一 1 份</span>
+              </div>
+              <div class="p-2 rounded bg-[var(--card)] border border-[var(--border)] space-y-2">
+                <div class="text-xs font-mono font-bold">📦 全局数据区 all_thread[]（靠不同地址隔开 3 块私有栈）</div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-xs">
+                  ${[
+                    { k: 'a', range: '0x4000~0x5FFF', color: 'var(--chart-1)' },
+                    { k: 'b', range: '0x6000~0x7FFF', color: 'var(--chart-2)' },
+                    { k: 'c', range: '0x8000~0x9FFF', color: 'var(--chart-3)' }
+                  ].map(item => `
+                    <div class="p-2 rounded border-2 transition-all" style="border-color: ${threadActive === item.k ? item.color : 'var(--border)'}; background: var(--background);">
+                      <div class="font-bold" style="color: ${item.color};">thread_${item.k} 栈 ${threadActive === item.k ? '◄ $sp' : ''}</div>
+                      <div class="text-[var(--muted-foreground)] mt-0.5">${item.range}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        const states = [
+          { id: 'p3_user', label: '进程 3 (用户态)' },
+          { id: 'p3_kern', label: '进程 3 (陷入内核)' },
+          { id: 'p4_user', label: '进程 4 (用户态)' },
+          { id: 'p4_kern', label: '进程 4 (陷入内核)' }
+        ];
+        sub.innerHTML = states.map(st => `
+          <button onclick="selectProcActor('${st.id}')" class="px-2.5 py-1 rounded-md text-xs font-semibold border ${
+            procActive === st.id
+              ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-transparent'
+              : 'bg-[var(--background)] text-[var(--muted-foreground)] border-[var(--border)]'
+          }">${st.label}</button>
+        `).join('');
+
+        const isP3 = procActive.startsWith('p3');
+        const isKern = procActive.endsWith('kern');
+        const satpVal = isKern ? '0x80010000 (内核总页表!)' : (isP3 ? '0x80031000 (进程 3 独立页表)' : '0x80049000 (进程 4 独立页表)');
+        const spVal = isKern
+          ? (isP3 ? '0x3fffff9fa0 (进程 3 专属 4KB 内核栈)' : '0x3fffff7fa0 (进程 4 专属 4KB 内核栈)')
+          : '0x00003000 (虚拟地址都叫 0x3000!)';
+
+        banner.innerHTML = `<span class="font-bold">🏘️ 多个独立进程（xv6 进程隔离）：</span>进程 3 和进程 4 各自住一栋独栋别墅（独立页表）。哪怕两者的用户栈虚拟地址<strong>都叫 0x3000</strong>，切换 <code class="font-mono">satp</code> 后翻译到物理内存条（RAM）上落在完全不同的物理页里！陷入内核时 <code class="font-mono">$sp</code> 切到各自专属的 4KB 内核栈！`;
+
+        stage.innerHTML = `
+          <div class="space-y-4">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono text-xs">
+              <div class="p-2.5 rounded-lg bg-[var(--background)] border-2" style="border-color: ${isKern ? 'var(--warning)' : (isP3 ? 'var(--chart-1)' : 'var(--chart-2)')};">
+                <div class="text-[var(--muted-foreground)]">satp（当前生效的页表钥匙）</div>
+                <div class="font-bold text-sm mt-0.5">${satpVal}</div>
+              </div>
+              <div class="p-2.5 rounded-lg bg-[var(--background)] border-2" style="border-color: var(--primary);">
+                <div class="text-[var(--muted-foreground)]">$sp（当前栈指针位置）</div>
+                <div class="font-bold text-sm mt-0.5">${spVal}</div>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3 font-mono text-xs">
+              <div class="rounded-xl p-3 bg-[var(--background)] border-2 transition-all space-y-1.5" style="border-color: ${isP3 && !isKern ? 'var(--chart-1)' : 'var(--border)'}; opacity: ${isP3 ? 1 : 0.55};">
+                <div class="font-bold" style="color: var(--chart-1);">进程 3 虚拟地址空间 (shell)</div>
+                <div class="p-1.5 rounded bg-[var(--card)] border border-[var(--border)]">0x0000: shell 代码区</div>
+                <div class="p-1.5 rounded bg-[var(--card)] border" style="border-color: ${isP3 && !isKern ? 'var(--chart-1)' : 'var(--border)'};">
+                  0x3000: 用户栈 ${isP3 && !isKern ? '◄ $sp' : ''}
+                </div>
+                <div class="text-[var(--muted-foreground)] pt-1">↓ 由页表 3 翻译到物理 RAM</div>
+              </div>
+
+              <div class="rounded-xl p-3 bg-[var(--background)] border-2 transition-all space-y-1.5" style="border-color: ${!isP3 && !isKern ? 'var(--chart-2)' : 'var(--border)'}; opacity: ${!isP3 ? 1 : 0.55};">
+                <div class="font-bold" style="color: var(--chart-2);">进程 4 虚拟地址空间 (cat)</div>
+                <div class="p-1.5 rounded bg-[var(--card)] border border-[var(--border)]">0x0000: cat 代码区</div>
+                <div class="p-1.5 rounded bg-[var(--card)] border" style="border-color: ${!isP3 && !isKern ? 'var(--chart-2)' : 'var(--border)'};">
+                  0x3000: 用户栈 ${!isP3 && !isKern ? '◄ $sp' : ''}
+                </div>
+                <div class="text-[var(--muted-foreground)] pt-1">↓ 由页表 4 翻译到物理 RAM</div>
+              </div>
+
+              <div class="rounded-xl p-3 bg-[var(--background)] border border-[var(--border)] space-y-1.5">
+                <div class="font-bold">🧱 真正的物理内存条 (RAM)</div>
+                <div class="p-1.5 rounded border transition-all" style="background: var(--card); border-color: ${isP3 && !isKern ? 'var(--chart-1)' : 'var(--border)'};">
+                  物理页 0x87F10000：进程 3 用户栈 ${isP3 && !isKern ? '★ 正在用' : ''}
+                </div>
+                <div class="p-1.5 rounded border transition-all" style="background: var(--card); border-color: ${!isP3 && !isKern ? 'var(--chart-2)' : 'var(--border)'};">
+                  物理页 0x87E40000：进程 4 用户栈 ${!isP3 && !isKern ? '★ 正在用' : ''}
+                </div>
+                <div class="p-1.5 rounded border transition-all" style="background: var(--card); border-color: ${isP3 && isKern ? 'var(--warning)' : 'var(--border)'};">
+                  物理页 0x87D00000：进程 3 内核栈 ${isP3 && isKern ? '★ $sp 切入!' : ''}
+                </div>
+                <div class="p-1.5 rounded border transition-all" style="background: var(--card); border-color: ${!isP3 && isKern ? 'var(--warning)' : 'var(--border)'};">
+                  物理页 0x87C80000：进程 4 内核栈 ${!isP3 && isKern ? '★ $sp 切入!' : ''}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    function switchTab(tab) {
+      const p1 = document.getElementById('panel-uthread');
+      const p2 = document.getElementById('panel-proc');
+      const t1 = document.getElementById('tab-uthread');
+      const t2 = document.getElementById('tab-proc');
+      if (tab === 'uthread') {
+        p1.classList.remove('hidden');
+        p2.classList.add('hidden');
+        t1.className = 'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors bg-[var(--primary)] text-[var(--primary-foreground)]';
+        t2.className = 'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+      } else {
+        if (playTimer) togglePlay();
+        p1.classList.add('hidden');
+        p2.classList.add('hidden');
+        p2.classList.remove('hidden');
+        t2.className = 'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors bg-[var(--primary)] text-[var(--primary-foreground)]';
+        t1.className = 'px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-[var(--muted-foreground)] hover:text-[var(--foreground)]';
+        renderProcPanel();
+      }
+    }
+
+    renderUthread();
+    renderProcPanel();
+  </script>
+</body>
+</html>
