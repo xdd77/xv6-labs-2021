@@ -1,0 +1,10 @@
+With 1 thread, all put() calls execute sequentially without interference, so every update to table[i] completes before the next one begins and no key is lost.
+
+With 2 threads, put() and insert() are not atomic, causing a race condition when two threads concurrently insert different keys (k1 and k2) that hash to the same bucket i (suppose table[i] initially points to X):
+
+1. Thread 1 calls put(k1, v1), does not find k1, and reads the current head table[i] (which is X) to pass into insert(k1, v1, &table[i], X).
+2. Before Thread 1 updates table[i], Thread 2 calls put(k2, v2) for the same bucket i, does not find k2, and also reads the same old head table[i] (which is still X).
+3. Thread 1 allocates entry e1 (with e1->next = X) and executes *p = e1, so table[i] now points to e1 -> X.
+4. Thread 2 allocates entry e2 (with e2->next = X) and executes *p = e2, overwriting table[i] so it now points to e2 -> X.
+
+As a result, e1 (containing k1) is overwritten and unlinked from the bucket list, causing k1 to be missing during subsequent get() lookups.

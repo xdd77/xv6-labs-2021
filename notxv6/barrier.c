@@ -30,7 +30,28 @@ barrier()
   // Block until all threads have called barrier() and
   // then increment bstate.round.
   //
-  
+
+  // **********先锁住共享状态********
+  pthread_mutex_lock(&bstate.barrier_mutex);
+  // **********到达屏障的线程数加1********
+  bstate.nthread++;
+  // **********如果到达屏障的线程数等于总线程数********
+  if(bstate.nthread == nthread)
+  {
+    bstate.round++; // **********轮数加1********
+    bstate.nthread =0; // **********到达屏障的线程数清零********
+    pthread_cond_broadcast(&bstate.barrier_cond);
+  }
+  else{
+    int cur_round = bstate.round;
+    //一个进程被唤醒之后会先检查一遍这个是不是自己进入循环前的的那个轮次，不是的话才说唤醒是因为进程都到屏障了
+    //否则是虚假唤醒不需要醒回去继续睡
+    while(cur_round == bstate.round)
+    {
+      pthread_cond_wait(&bstate.barrier_cond,&bstate.barrier_mutex);
+    }
+  }
+  pthread_mutex_unlock(&bstate.barrier_mutex);
 }
 
 static void *

@@ -14,6 +14,7 @@ struct entry {
   struct entry *next;
 };
 struct entry *table[NBUCKET];
+pthread_mutex_t locks[NBUCKET];
 int keys[NKEYS];
 int nthread = 1;
 
@@ -39,6 +40,7 @@ insert(int key, int value, struct entry **p, struct entry *n)
 static 
 void put(int key, int value)
 {
+  pthread_mutex_lock(&locks[key % NBUCKET]);
   int i = key % NBUCKET;
 
   // is the key already present?
@@ -54,7 +56,7 @@ void put(int key, int value)
     // the new is new.
     insert(key, value, &table[i], table[i]);
   }
-
+  pthread_mutex_unlock(&locks[key % NBUCKET]);
 }
 
 static struct entry*
@@ -118,7 +120,15 @@ main(int argc, char *argv[])
     keys[i] = random();
   }
 
-  //
+
+
+  //在下边pthread_create之前初始化锁
+  for(int i = 0;i< NBUCKET;i++)
+  {
+    pthread_mutex_init(&locks[i],NULL);
+  }
+
+  // 
   // first the puts
   //
   t0 = now();
