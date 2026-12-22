@@ -17,7 +17,11 @@
 - [x] **Lab 3：Page tables** — [Lab 3 笔记](https://github.com/user-attachments/files/30776201/xv6_Lab3_Page_tables_.docx)
 - [x] **Lab 4：Traps** — [Lab 4 笔记](https://github.com/user-attachments/files/31552432/Traps.docx)
 - [x] **Lab 5：Copy-on-write fork** — [Lab_COW_实验报告.md](https://github.com/user-attachments/files/36132260/Lab_COW_.md)
-- [ ] **Lab 6：Multithreading**
+- [ ] **Lab 6：Multithreading** -[uthread_and_process_visualizer.html](https://github.com/user-attachments/files/36717629/uthread_and_process_visualizer.html)
+[Lec13_睡眠与唤醒_原理与进程生死全记录.md](https://github.com/user-attachments/files/36717626/Lec13_._.md)
+[Lec11_进程切换与调度_原理与GDB实战笔记.md](https://github.com/user-attachments/files/36717623/Lec11_._.GDB.md)
+[Lab_Multithreading_实验报告.md](https://github.com/user-attachments/files/36717620/Lab_Multithreading_.md)
+
 - [ ] **Lab 7：Locks**
 - [ ] **Lab 8：File system**
 - [ ] **Lab 9：mmap**
