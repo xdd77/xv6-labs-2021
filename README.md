@@ -33,7 +33,7 @@
 用户态到内核态的系统调用完整路径、`usys.S` 入口与系统调用号分发、参数获取、`copyout` 跨地址空间数据拷贝、进程表遍历与空闲物理内存统计（`trace`、`sysinfo`）。
 
 ### Lab 3：Page tables
-RISC-V Sv39 三级页表结构、VA → PTE → PA 映射过程、`walk`、`mappages`、`vmprint`、`TRAMPOLINE` 与 `TRAPFRAME` 页表隔离设计、`USYSCALL`、`PTE_A` 访问位检测与 `pgaccess`。\
+RISC-V Sv39 三级页表结构、VA → PTE → PA 映射过程、`walk`、`mappages`、`vmprint`、`TRAMPOLINE` 与 `TRAPFRAME` 页表隔离设计、`USYSCALL`、`PTE_A` 访问位检测与 `pgaccess`。
 
 ### Lab 4：Traps
 RISC-V 函数调用约定与栈帧布局（`ra`、`s0/fp`、`sp`）、内核栈回溯（`backtrace`），以及系统调用/硬件中断陷入内核的完整机制。重点掌握 `sepc`、`scause`、`stval` 等特权寄存器的作用与 `struct trapframe` 的内存布局——每个进程拥有独立的 `trapframe` 物理页用于在陷入内核时保存/恢复全部 31 个用户寄存器；在 `sigalarm` / `sigreturn` 中通过在 `struct proc` 扩展状态并额外备份一份 `trapframe` 现场，实现用户态定时回调后无损返回主程序继续执行。
@@ -53,3 +53,4 @@ RISC-V 函数调用约定与栈帧布局（`ra`、`s0/fp`、`sp`）、内核栈�
 
 - 各实验的完整实现代码保存在对应的 Git 分支中（如 `util`、`syscall`、`pgtbl`、`traps`、`cow`、`thread` 等）。
 - 默认分支的 `README.md` 与 `docs/` 目录用于汇总整个课程的学习进度、底层原理笔记与实验报告。
+
