@@ -16,7 +16,7 @@
 - [x] **Lab 2：System calls** — [Lab 2 笔记 1（trace）](https://github.com/user-attachments/files/30769431/xv6_lab2_trace_notes_cn.docx) | [Lab 2 笔记 2（sysinfo）](https://github.com/user-attachments/files/30769430/xv6_Lab2_sysinfo_.docx)
 - [x] **Lab 3：Page tables** — [Lab 3 笔记](https://github.com/user-attachments/files/30776201/xv6_Lab3_Page_tables_.docx)
 - [x] **Lab 4：Traps** — [Lab 4 笔记](https://github.com/user-attachments/files/31552432/Traps.docx)
-- [x] **Lab 5：Copy-on-write fork** — [Lab_COW_实验报告.md](https://github.com/user-attachments/files/36132260/Lab_COW_.md)[Lec09_中断与设备驱动总结.md](https://github.com/user-attachments/files/36750077/Lec09_._.md)
+- [x] **Lab 5：Copy-on-write fork** — [Lab_COW_实验报告.md](https://github.com/user-attachments/files/36132260/Lab_COW_.md) |[Lec09_中断与设备驱动总结.md](https://github.com/user-attachments/files/36750077/Lec09_._.md)
 
 - [x] **Lab 6：Multithreading** — [实验报告](./docs/lab6-thread/Lab_Multithreading_实验报告.md) | [Lec 11 进程切换与 GDB 实战](./docs/lab6-thread/Lec11_进程切换与调度_原理与GDB实战笔记.md) | [Lec 13 睡眠唤醒与进程生死](./docs/lab6-thread/Lec13_睡眠与唤醒_原理与进程生死全记录.md) | [交互动画（下载后浏览器打开）](./docs/lab6-thread/uthread_and_process_visualizer.html)
 - [ ] **Lab 7：Locks**
