@@ -42,6 +42,7 @@ e1000_init(uint32 *xregs)
   // [E1000 14.5] Transmit initialization
   memset(tx_ring, 0, sizeof(tx_ring));
   for (i = 0; i < TX_RING_SIZE; i++) {
+    // 所有 16 个描述符的 status 预先置为 E1000_TXD_STAT_DD（Descriptor Done），表示“这一格之前的工作已经完成，软件可以放心往里填新包”。
     tx_ring[i].status = E1000_TXD_STAT_DD;
     tx_mbufs[i] = 0;
   }
@@ -98,6 +99,28 @@ e1000_transmit(struct mbuf *m)
   //
   // Your code here.
   //
+
+  acquire(&e1000_lock);
+  uint32 idx = regs[E1000_TDT];
+  if(tx_ring[idx].status & E1000_TXD_STAT_DD)
+  {
+    if(tx_mbufs[idx])
+    {
+      mbuffree(tx_mbufs[idx]);
+    }
+    tx_mbufs[idx] = m;
+    tx_ring[idx].addr = (uint64)m->head;
+    tx_ring[idx].length = m->len;
+    tx_ring[idx].cmd = E1000_TXD_CMD_RS | E1000_TXD_CMD_EOP;
+    tx_ring[idx].status = 0;
+    __sync_synchronize();
+    regs[E1000_TDT] = (idx + 1) % TX_RING_SIZE;
+    release(&e1000_lock);
+    return 0;
+  }else{
+    release(&e1000_lock);
+    return -1;
+  }
   // the mbuf contains an ethernet frame; program it into
   // the TX descriptor ring so that the e1000 sends it. Stash
   // a pointer so that it can be freed after sending.
@@ -112,9 +135,50 @@ e1000_recv(void)
   //
   // Your code here.
   //
+  while(1){
+    acquire(&e1000_lock);
+    uint32 idx = (regs[E1000_RDT] + 1) %RX_RING_SIZE;
+
+    if((rx_ring[idx].status & E1000_RXD_STAT_DD) == 0)
+    {
+      release(&e1000_lock);
+      break;
+    }else
+    {
+      //
+      struct mbuf *m = rx_mbufs[idx];
+      m->len = rx_ring[idx].length;
+      rx_mbufs[idx] = mbufalloc(0);
+      if(!rx_mbufs[idx])
+      {
+        panic("e1000");
+      }
+      rx_ring[idx].addr = (uint64)rx_mbufs[idx]->head;
+      rx_ring[idx].status = 0;
+      __sync_synchronize();
+      regs[E1000_RDT] = idx;
+      release(&e1000_lock);
+      net_rx(m);
+      //-----------------------------------------------
+// 不用中间变量m
+      mbufput(rx_mbufs[idx],rx_ring[idx].length);
+      net_rx(rx_mbufs[idx]);
+      rx_mbufs[idx] = mbufalloc(0);
+      if(!rx_mbufs[idx])
+      {
+        panic("e1000");
+      }
+      rx_ring[idx].addr = (uint64)rx_mbufs[idx]->head;
+      rx_ring[idx].status = 0;
+      __sync_synchronize();
+      regs[E1000_RDT] = idx;
+    }
+
+  }
   // Check for packets that have arrived from the e1000
   // Create and deliver an mbuf for each packet (using net_rx()).
   //
+
 }
 
 void
