@@ -161,17 +161,17 @@ e1000_recv(void)
       net_rx(m);
       //-----------------------------------------------
 // 不用中间变量m
-      mbufput(rx_mbufs[idx],rx_ring[idx].length);
-      net_rx(rx_mbufs[idx]);
-      rx_mbufs[idx] = mbufalloc(0);
-      if(!rx_mbufs[idx])
-      {
-        panic("e1000");
-      }
-      rx_ring[idx].addr = (uint64)rx_mbufs[idx]->head;
-      rx_ring[idx].status = 0;
-      __sync_synchronize();
-      regs[E1000_RDT] = idx;
+      // mbufput(rx_mbufs[idx],rx_ring[idx].length);
+      // net_rx(rx_mbufs[idx]);
+      // rx_mbufs[idx] = mbufalloc(0);
+      // if(!rx_mbufs[idx])
+      // {
+      //   panic("e1000");
+      // }
+      // rx_ring[idx].addr = (uint64)rx_mbufs[idx]->head;
+      // rx_ring[idx].status = 0;
+      // __sync_synchronize();
+      // regs[E1000_RDT] = idx;
     }
 
   }
